@@ -1,0 +1,86 @@
+#####################################################################
+## Fault Tolerant Data Link                                        ##
+name: fatdl                                                     ##
+#####################################################################
+
+services:
+  #######################################################################
+  ## Kafka
+  #######################################################################
+  fatdl-kafka:
+    image: apache/kafka:3.9.1
+    hostname: fatdl-kafka
+    container_name: fatdl-kafka
+    ports:
+      - 9092:9092
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://fatdl-kafka:29092,CONTROLLER://fatdl-kafka:29093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://fatdl-kafka:29092,PLAINTEXT_HOST://fatdl-kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@fatdl-kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_LOG_DIRS: '/tmp/kraft-combined-logs'
+      KAFKA_LOG_LEVEL: WARN
+      CLUSTER_ID: 'TkJ3OEV3NTcwnTJeNmM1Qk'
+    healthcheck:
+      test: /opt/kafka/bin/kafka-cluster.sh cluster-id --bootstrap-server fatdl-kafka:29092 || exit 1
+      interval: 1s
+      timeout: 60s
+      retries: 60
+
+  ######################################################################
+  ## Postgres DB
+  ######################################################################
+  fatdl-db:
+    image: postgres:18
+    restart: unless-stopped
+    container_name: fatdl-db
+    hostname: fatdl-db
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+    ports:
+      - "5433:5433"
+    command: -p 5433
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "admin", "-p", "5433" ]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+  
+  ######################################################################
+  ## Database Initialization (runs schema.sql once)
+  ######################################################################
+  db-init:
+    image: postgres:18
+    container_name: fatdl-db-init
+    depends_on:
+      fatdl-db:
+        condition: service_healthy
+    volumes:
+      - /home/${USER}/repos/FaT-Data-Link/tests/infra/schema.sql:/tmp/schema.sql:ro
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+    command: >
+      bash -c "
+        until pg_isready -h fatdl-db -U admin -p 5433; do sleep 1; done &&
+        PGPASSWORD=admin psql -d postgres -h fatdl-db -U admin -p 5433 -f /tmp/schema.sql
+        echo 'Database initialized successfully.'
+      "
+    restart: "no"
+
+volumes:
+  postgres-data: {}
